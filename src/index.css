@@ -20,12 +20,16 @@
 html,body{margin:0;padding:0;}
 body{
   background:
-    radial-gradient(ellipse 900px 500px at 10% -10%, rgba(242,179,61,0.07), transparent),
-    radial-gradient(ellipse 900px 500px at 100% 0%, rgba(53,214,196,0.06), transparent),
-    var(--bg);
+    linear-gradient(180deg, rgba(15,17,23,0.85), rgba(15,17,23,0.92)),
+    url('./assets/bg.png') center center / cover no-repeat fixed;
   color:var(--text);
   font-family:'Inter',sans-serif;
   min-height:100vh;
+}
+@media(max-width:720px){
+  body{
+    background-attachment:scroll;
+  }
 }
 .mono{font-family:'JetBrains Mono',monospace;}
 .display{font-family:'Barlow Condensed',sans-serif; font-weight:800; letter-spacing:0.01em;}
@@ -105,11 +109,13 @@ button:disabled{opacity:0.4; cursor:not-allowed;}
 .verdict.bad{background:rgba(229,72,77,0.1); border:1px solid rgba(229,72,77,0.35); color:var(--red);}
 
 /* TEAMS */
-.team-row{display:flex; align-items:center; justify-content:space-between; padding:10px 12px; background:var(--panel-alt); border:1px solid var(--border-soft); border-radius:6px; margin-bottom:8px;}
+.team-row{display:flex; align-items:center; justify-content:space-between; padding:10px 12px; background:var(--panel-alt); border:1px solid var(--border-soft); border-radius:6px; margin-bottom:8px; flex-wrap:wrap; gap:8px;}
 .team-row .name{font-weight:600;}
 .team-count-badge{display:inline-block; background:var(--panel-alt); border:1px solid var(--border); padding:4px 10px; border-radius:999px; font-size:12px; font-family:'JetBrains Mono'; color:var(--cyan);}
-.add-row{display:flex; gap:8px; margin-bottom:16px;}
-.add-row input{flex:1;}
+.add-row{display:flex; gap:8px; margin-bottom:16px; flex-wrap:wrap;}
+.add-row input{flex:1; min-width:140px;}
+.add-row button{flex-shrink:0;}
+@media(max-width:520px){ .add-row input{min-width:100%;} }
 .empty{color:var(--text-faint); font-size:13px; padding:20px; text-align:center; border:1px dashed var(--border); border-radius:6px;}
 
 /* BRACKET */
@@ -175,7 +181,7 @@ button:disabled{opacity:0.4; cursor:not-allowed;}
 .modal .mrow input{width:70px; text-align:center;}
 .modal-actions{display:flex; gap:8px; margin-top:18px;}
 
-.footer-note{margin-top:26px; font-size:11.5px; color:var(--text-faint); line-height:1.6; border-top:1px solid var(--border-soft); padding-top:14px;}
+.footer-note{margin-top:26px; font-size:15px; color:#fff; line-height:1.6; border-top:1px solid var(--border-soft); padding-top:14px;}
 .badge-live{font-size:10px; letter-spacing:0.08em; text-transform:uppercase; background:var(--gold-dim); color:var(--gold); padding:2px 7px; border-radius:4px; margin-left:8px;}
 
 .loading-screen{display:flex; align-items:center; justify-content:center; height:60vh; color:var(--text-dim); font-family:'Barlow Condensed'; text-transform:uppercase; letter-spacing:0.1em;}

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useTournament } from './hooks/useTournament'
 import { useAuth } from './hooks/useAuth'
+import { supabase, TOURNAMENT_ID } from './lib/supabaseClient'
 import Topbar from './components/Topbar'
 import Tabs, { tabsForRole } from './components/Tabs'
 import LiveTab from './components/LiveTab'
@@ -14,6 +15,7 @@ import {
   canClearMatch,
   findMatch,
   genId,
+  genToken,
   teamName,
   tournamentStarted,
   generateBracket as generateBracketLogic,
@@ -23,11 +25,12 @@ import {
   toggleLive as toggleLiveLogic,
   clearScore as clearScoreLogic,
   assignSchedule,
+  regenerateLeaderToken as regenerateLeaderTokenLogic,
 } from './lib/tournamentLogic'
 
 export default function App() {
-  const { state, loaded, update } = useTournament()
   const { isAdmin, loading: authLoading, signOut } = useAuth()
+  const { state, loaded, update } = useTournament(isAdmin)
   const [activeTab, setActiveTab] = useState('live')
   const [scoreModalMatchId, setScoreModalMatchId] = useState(null)
 
@@ -35,10 +38,19 @@ export default function App() {
     return <div className="loading-screen">Loading tournament data…</div>
   }
 
-  function handleAddTeam(name, logoUrl) {
+  function handleAddTeam(maxMembers) {
     if (tournamentStarted(state)) return
     update((draft) => {
-      draft.teams.push({ id: genId(), name, logoUrl })
+      const n = draft.teams.length + 1
+      draft.teams.push({
+        id: genId(),
+        name: `Team ${n}`,
+        logoUrl: '',
+        maxMembers: maxMembers || null,
+        members: [],
+        leaderToken: genToken(),
+        leaderUsed: false,
+      })
     })
   }
   function handleRemoveTeam(id) {
@@ -48,6 +60,22 @@ export default function App() {
       draft.matches = []
       draft.bracketMeta = null
     })
+  }
+  function handleRenameTeam(id) {
+    const team = state.teams.find((t) => t.id === id)
+    if (!team) return
+    const next = window.prompt('Team name:', team.name)
+    if (next === null) return
+    const trimmed = next.trim()
+    if (!trimmed) return
+    update((draft) => {
+      const t = draft.teams.find((t) => t.id === id)
+      if (t) t.name = trimmed
+    })
+  }
+  function handleRegenerateLeaderToken(id) {
+    if (!confirm('Generate a new leader link for this team? The old link will stop working.')) return
+    update((draft) => regenerateLeaderTokenLogic(draft, id))
   }
   function handleSaveConfig(values) {
     update((draft) => {
@@ -72,13 +100,13 @@ export default function App() {
       assignSchedule(draft)
     })
   }
-  function handleGenerateBracket() {
+  function handleGenerateBracket(seedOrder) {
     if (tournamentStarted(state)) {
       alert('Bracket is locked — games have already started. Use Reset Tournament first if you really need to rebuild it.')
       return
     }
     if (state.teams.length < 2) return
-    update((draft) => generateBracketLogic(draft))
+    update((draft) => generateBracketLogic(draft, seedOrder))
   }
   function handleResetTournament() {
     if (!confirm('Reset the entire tournament? This clears the bracket, schedule, and all results. Teams and setup stay.')) return
@@ -117,6 +145,18 @@ export default function App() {
       if (m) m.streamUrl = url
     })
   }
+  function handleAddSuggestion(text) {
+    // Direct insert, not routed through update(): a guest submitting this
+    // isn't authenticated, and RLS on tournaments/teams/matches blocks
+    // anon writes there entirely. `suggestions` has its own anon-insert-only
+    // policy — anyone can add one, only the admin can read them back.
+    supabase
+      .from('suggestions')
+      .insert({ id: genId(), tournament_id: TOURNAMENT_ID, text })
+      .then(({ error }) => {
+        if (error) console.error('Failed to submit suggestion', error)
+      })
+  }
 
   const tabs = tabsForRole(isAdmin)
   const effectiveTab = tabs.some((t) => t.id === activeTab) ? activeTab : 'live'
@@ -132,7 +172,13 @@ export default function App() {
 
   return (
     <div id="app">
-      <Topbar tournamentName={state.name} isAdmin={isAdmin} onSignOut={signOut} />
+      <Topbar
+        tournamentName={state.name}
+        isAdmin={isAdmin}
+        onSignOut={signOut}
+        suggestions={state.suggestions}
+        onAddSuggestion={handleAddSuggestion}
+      />
       <Tabs isAdmin={isAdmin} activeTab={effectiveTab} onSetTab={setActiveTab} />
       <div id="tabContent">
         {effectiveTab === 'live' && <LiveTab state={state} isAdmin={isAdmin} {...matchActions} />}
@@ -140,7 +186,14 @@ export default function App() {
           <DashboardTab state={state} onSaveConfig={handleSaveConfig} onTogglePlayDay={handleTogglePlayDay} />
         )}
         {effectiveTab === 'teams' && (
-          <TeamsTab state={state} isAdmin={isAdmin} onAddTeam={handleAddTeam} onRemoveTeam={handleRemoveTeam} />
+          <TeamsTab
+            state={state}
+            isAdmin={isAdmin}
+            onAddTeam={handleAddTeam}
+            onRemoveTeam={handleRemoveTeam}
+            onRegenerateLeaderToken={handleRegenerateLeaderToken}
+            onRenameTeam={handleRenameTeam}
+          />
         )}
         {effectiveTab === 'bracket' && (
           <BracketTab

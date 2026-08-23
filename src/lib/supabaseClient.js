@@ -12,4 +12,4 @@ if (!supabaseUrl || !supabaseAnonKey) {
 
 export const supabase = createClient(supabaseUrl ?? '', supabaseAnonKey ?? '')
 
-export const TOURNAMENT_ROW_ID = 'default'
+export const TOURNAMENT_ID = 'default'

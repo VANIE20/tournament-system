@@ -24,6 +24,11 @@ export function addDaysISO(iso, n) {
 export function genId() {
   return 'm' + Math.random().toString(36).slice(2, 9)
 }
+// Longer, higher-entropy id for leader links since these get shared over
+// chat/email and shouldn't be easy to guess or collide.
+export function genToken() {
+  return Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 6)
+}
 export function cloneState(state) {
   return JSON.parse(JSON.stringify(state))
 }
@@ -45,6 +50,7 @@ export function defaultState() {
     },
     matches: [],
     bracketMeta: null, // {wbRounds, lbRounds, gfId} for double elim rendering
+    suggestions: [],
   }
 }
 
@@ -316,9 +322,27 @@ function propagateWinner(m, winnerId, pool) {
 }
 
 // Mutates `draft`. Caller must check tournamentStarted(draft) first.
-export function generateBracket(draft) {
-  const teams = draft.teams
+// `seedOrder`, if given, is an array of team ids controlling bracket seed
+// position (index 0 = seed 1). Any team ids missing from it are appended in
+// their existing order, so a stale/partial order never drops a team.
+export function shuffleTeams(teams) {
+  const arr = teams.slice()
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1))
+    ;[arr[i], arr[j]] = [arr[j], arr[i]]
+  }
+  return arr
+}
+export function generateBracket(draft, seedOrder) {
+  let teams = draft.teams
   if (teams.length < 2) return
+  if (seedOrder && seedOrder.length) {
+    const byId = new Map(teams.map((t) => [t.id, t]))
+    const ordered = seedOrder.map((id) => byId.get(id)).filter(Boolean)
+    const seen = new Set(ordered.map((t) => t.id))
+    for (const t of teams) if (!seen.has(t.id)) ordered.push(t)
+    teams = ordered
+  }
   let result
   if (draft.format === 'roundrobin') result = genRoundRobin(teams)
   else if (draft.format === 'single') result = genSingleElim(teams)
@@ -373,6 +397,40 @@ export function assignSchedule(draft) {
 /* ---------------- SCORING ---------------- */
 export function tournamentStarted(state) {
   return state.matches.some((m) => m.started)
+}
+
+/* ---------------- TEAM MEMBERS / LEADER LINKS ---------------- */
+export function findTeamByToken(state, token) {
+  return state.teams.find((t) => t.leaderToken === token) || null
+}
+export function rosterLocked(state, team) {
+  // Locked once games start, OR once the leader has already finished
+  // their one-time setup for this team.
+  return tournamentStarted(state) || !!(team && team.leaderUsed)
+}
+export function addTeamMember(draft, teamId, realName, username) {
+  const team = draft.teams.find((t) => t.id === teamId)
+  if (!team) return
+  if (!Array.isArray(team.members)) team.members = []
+  const cap = team.maxMembers
+  if (cap && team.members.length >= cap) return
+  team.members.push({ id: genId(), realName, username })
+}
+export function removeTeamMember(draft, teamId, memberId) {
+  const team = draft.teams.find((t) => t.id === teamId)
+  if (!team) return
+  team.members = (team.members || []).filter((m) => m.id !== memberId)
+}
+export function finishLeaderSetup(draft, teamId) {
+  const team = draft.teams.find((t) => t.id === teamId)
+  if (!team) return
+  team.leaderUsed = true
+}
+export function regenerateLeaderToken(draft, teamId) {
+  const team = draft.teams.find((t) => t.id === teamId)
+  if (!team) return
+  team.leaderToken = genToken()
+  team.leaderUsed = false
 }
 export function recordScore(draft, matchId, scoreA, scoreB) {
   const m = findMatch(draft.matches, matchId)

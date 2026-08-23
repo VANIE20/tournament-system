@@ -5,6 +5,7 @@ export default function DashboardTab({ state, onSaveConfig, onTogglePlayDay }) {
   const cfg = state.config
   const sum = calcSummary(state)
   const hasMatches = state.matches.length > 0
+  const suggestions = state.suggestions || []
 
   const [form, setForm] = useState({
     name: state.name,
@@ -38,6 +39,33 @@ export default function DashboardTab({ state, onSaveConfig, onTogglePlayDay }) {
 
   return (
     <>
+      {suggestions.length > 0 && (
+        <div className="panel">
+          <h2>
+            Suggestions <span className="team-count-badge">{suggestions.length}</span>
+          </h2>
+          <p className="sub">Feedback submitted by guests via the Suggestions box in the top bar.</p>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {suggestions
+              .slice()
+              .reverse()
+              .map((s) => (
+                <div
+                  key={s.id}
+                  className="sub"
+                  style={{ padding: '8px 10px', background: 'var(--panel-alt)', borderRadius: 6 }}
+                >
+                  {s.text}
+                  {s.createdAt && (
+                    <div style={{ fontSize: 11, color: 'var(--text-faint)', marginTop: 4 }}>
+                      {new Date(s.createdAt).toLocaleString()}
+                    </div>
+                  )}
+                </div>
+              ))}
+          </div>
+        </div>
+      )}
       <div className="panel">
         <h2>Tournament Setup</h2>
         <p className="sub">
