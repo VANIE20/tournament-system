@@ -33,6 +33,7 @@ export default function LeaderView() {
   const [error, setError] = useState('')
   const [done, setDone] = useState(false)
   const [rulesAgreed, setRulesAgreed] = useState(false)
+  const [uploadingLogo, setUploadingLogo] = useState(false)
 
   const refetchTeam = useCallback(async () => {
     const { data, error } = await supabase.rpc('leader_get_team', { p_token: token })
@@ -136,6 +137,39 @@ export default function LeaderView() {
     const ok = await saveInfo(trimmed, logo)
     if (ok) refetchTeam()
   }
+  async function handleLogoFile(e) {
+    const file = e.target.files && e.target.files[0]
+    e.target.value = '' // allow re-selecting the same file later
+    if (!file) return
+    if (!file.type.startsWith('image/')) {
+      setError('Please choose an image file for the logo.')
+      return
+    }
+    if (file.size > 3 * 1024 * 1024) {
+      setError('Logo image is too large (max 3MB).')
+      return
+    }
+    setError('')
+    setUploadingLogo(true)
+    const ext = (file.name.split('.').pop() || 'png').toLowerCase()
+    const path = `${token}/${Date.now()}.${ext}`
+    const { error: uploadError } = await supabase.storage
+      .from('team-logos')
+      .upload(path, file, { upsert: true, cacheControl: '3600' })
+    if (uploadError) {
+      setError(uploadError.message)
+      setUploadingLogo(false)
+      return
+    }
+    const { data: publicData } = supabase.storage.from('team-logos').getPublicUrl(path)
+    const publicUrl = publicData?.publicUrl
+    setLogoUrlDraft(publicUrl)
+    const name = teamNameDraft === null ? team.name : teamNameDraft.trim() || team.name
+    const ok = await saveInfo(name, publicUrl)
+    setUploadingLogo(false)
+    if (ok) refetchTeam()
+  }
+
   async function handleFinish() {
     if (!rulesAgreed) {
       setError('Please read and agree to the tournament rules before finishing setup.')
@@ -251,7 +285,7 @@ export default function LeaderView() {
               </ol>
               <label
                 className={`checkitem${rulesAgreed ? ' checked' : ''}`}
-                style={{ width: '100%', boxSizing: 'border-box' }}
+                style={{ width: '100%', boxSizing: 'border-box', alignItems: 'flex-start' }}
               >
                 <input
                   type="checkbox"
@@ -260,9 +294,18 @@ export default function LeaderView() {
                     setRulesAgreed(e.target.checked)
                     if (e.target.checked) setError('')
                   }}
+                  style={{
+                    flexShrink: 0,
+                    width: 18,
+                    height: 18,
+                    marginTop: 1,
+                    accentColor: 'var(--gold)',
+                  }}
                 />
-                I confirm every player I register lives in Barangay Manga, that the information I provide is
-                truthful, and that I agree to the rules above on behalf of my team.
+                <span>
+                  I confirm every player I register lives in Barangay Manga, that the information I provide is
+                  truthful, and that I agree to the rules above on behalf of my team.
+                </span>
               </label>
             </div>
 
@@ -278,7 +321,35 @@ export default function LeaderView() {
               />
             </div>
             <div className="fieldwrap">
-              <label className="field">Team logo URL (optional)</label>
+              <label className="field">Team logo • OPTIONAL</label>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <TeamAvatar
+                  team={{ name: team.name, logoUrl: logoUrlDraft === null ? team.logoUrl : logoUrlDraft }}
+                  size={56}
+                />
+                <label
+                  className="btn btn-ghost"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    margin: 0,
+                    cursor: uploadingLogo ? 'not-allowed' : 'pointer',
+                    opacity: uploadingLogo ? 0.6 : 1,
+                  }}
+                >
+                  {uploadingLogo ? 'Uploading…' : 'Upload image'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleLogoFile}
+                    disabled={uploadingLogo}
+                    style={{ display: 'none' }}
+                  />
+                </label>
+              </div>
+              <p className="sub" style={{ margin: '8px 0 0' }}>
+                Or paste an image URL instead:
+              </p>
               <input
                 type="text"
                 placeholder="https://..."
@@ -286,6 +357,7 @@ export default function LeaderView() {
                 value={logoUrlDraft === null ? team.logoUrl || '' : logoUrlDraft}
                 onChange={(e) => setLogoUrlDraft(e.target.value)}
                 onBlur={handleLogoSave}
+                style={{ marginTop: 6 }}
               />
             </div>
 
