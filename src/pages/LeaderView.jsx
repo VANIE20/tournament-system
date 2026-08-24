@@ -3,6 +3,19 @@ import { useParams } from 'react-router-dom'
 import { supabase, TOURNAMENT_ID } from '../lib/supabaseClient'
 import TeamAvatar from '../components/TeamAvatar'
 
+const TOURNAMENT_RULES = [
+  'Barangay Manga Residents Only — The tournament is exclusively open to players who live in Barangay Manga.',
+  'Honest Registration — Players must provide truthful information during registration and honestly declare that they are residents of Barangay Manga.',
+  'One Team Only — Each player may register and play for only one team.',
+  'No Outside Players — Players who do not live in Barangay Manga are not allowed to participate.',
+  'No Cheating — Hacks, scripts, map hacks, third-party software, exploits, or any other unfair advantage are strictly prohibited.',
+  'No Account Sharing — Players must use their own Mobile Legends account.',
+  'No Match-Fixing — Intentionally losing, colluding, or manipulating the result of a match is prohibited.',
+  'Good Sportsmanship — Respect all players, organizers, referees, and spectators. Toxic behavior, harassment, and threats are not allowed.',
+  'Follow Tournament Rules — All players must follow the decisions and instructions of the tournament organizers.',
+  'Disqualification — Any player or team found violating the rules may be disqualified from the tournament.',
+]
+
 // This page is never signed in — it's a shareable, unguessable-token link.
 // Every read and write here goes through the leader_* Postgres functions
 // (SECURITY DEFINER, scoped to the one team matching the token), never
@@ -19,6 +32,7 @@ export default function LeaderView() {
   const [logoUrlDraft, setLogoUrlDraft] = useState(null) // null = untouched, fall back to team.logoUrl
   const [error, setError] = useState('')
   const [done, setDone] = useState(false)
+  const [rulesAgreed, setRulesAgreed] = useState(false)
 
   const refetchTeam = useCallback(async () => {
     const { data, error } = await supabase.rpc('leader_get_team', { p_token: token })
@@ -80,6 +94,10 @@ export default function LeaderView() {
   }
 
   async function handleAddMember() {
+    if (!rulesAgreed) {
+      setError('Please read and agree to the tournament rules before adding members.')
+      return
+    }
     const rn = realName.trim()
     const un = username.trim()
     if (!rn || !un) {
@@ -119,6 +137,10 @@ export default function LeaderView() {
     if (ok) refetchTeam()
   }
   async function handleFinish() {
+    if (!rulesAgreed) {
+      setError('Please read and agree to the tournament rules before finishing setup.')
+      return
+    }
     const currentName = teamNameDraft === null ? team.name : teamNameDraft.trim()
     if (!currentName) {
       setError('Enter a team name before finishing.')
@@ -198,6 +220,52 @@ export default function LeaderView() {
 
         {!locked && (
           <>
+            <div
+              className="fieldwrap"
+              style={{
+                background: 'var(--panel-alt)',
+                border: '1px solid var(--border)',
+                borderRadius: 6,
+                padding: '14px 16px',
+              }}
+            >
+              <label className="field" style={{ marginBottom: 10 }}>
+                Player Eligibility &amp; Rules
+              </label>
+              <ol
+                style={{
+                  margin: '0 0 12px',
+                  paddingLeft: 18,
+                  color: 'var(--text-dim)',
+                  fontSize: 13,
+                  lineHeight: 1.5,
+                  maxHeight: 220,
+                  overflowY: 'auto',
+                }}
+              >
+                {TOURNAMENT_RULES.map((rule, i) => (
+                  <li key={i} style={{ marginBottom: 6 }}>
+                    {rule}
+                  </li>
+                ))}
+              </ol>
+              <label
+                className={`checkitem${rulesAgreed ? ' checked' : ''}`}
+                style={{ width: '100%', boxSizing: 'border-box' }}
+              >
+                <input
+                  type="checkbox"
+                  checked={rulesAgreed}
+                  onChange={(e) => {
+                    setRulesAgreed(e.target.checked)
+                    if (e.target.checked) setError('')
+                  }}
+                />
+                I confirm every player I register lives in Barangay Manga, that the information I provide is
+                truthful, and that I agree to the rules above on behalf of my team.
+              </label>
+            </div>
+
             <div className="fieldwrap">
               <label className="field">Team name</label>
               <input
@@ -244,10 +312,15 @@ export default function LeaderView() {
                 }}
                 disabled={atCap}
               />
-              <button className="btn btn-primary" onClick={handleAddMember} disabled={atCap}>
+              <button className="btn btn-primary" onClick={handleAddMember} disabled={atCap || !rulesAgreed}>
                 Add Member
               </button>
             </div>
+            {!rulesAgreed && (
+              <p className="sub" style={{ color: 'var(--gold)' }}>
+                Check the box above to agree to the rules before adding members.
+              </p>
+            )}
             {atCap && (
               <p className="sub" style={{ color: 'var(--red)' }}>
                 Member cap reached ({cap}). Remove someone below to add another.
@@ -283,7 +356,12 @@ export default function LeaderView() {
         )}
 
         {!locked && (
-          <button className="btn btn-primary" onClick={handleFinish} style={{ width: '100%', marginTop: 20 }}>
+          <button
+            className="btn btn-primary"
+            onClick={handleFinish}
+            disabled={!rulesAgreed}
+            style={{ width: '100%', marginTop: 20 }}
+          >
             Finish Setup
           </button>
         )}
