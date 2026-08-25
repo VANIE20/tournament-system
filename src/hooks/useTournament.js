@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { supabase, TOURNAMENT_ID } from '../lib/supabaseClient'
-import { cloneState, defaultState } from '../lib/tournamentLogic'
+import { cloneState, defaultState, getChampion, buildArchiveSnapshot } from '../lib/tournamentLogic'
 
 // Admin (authenticated) can read leader_token; anon must never receive it —
 // see the "Public read teams" RLS note in schema.sql. Selecting an explicit
@@ -83,6 +83,27 @@ function matchToRow(m) {
 export function useTournament(isAdmin) {
   const [state, setState] = useState(defaultState)
   const [loaded, setLoaded] = useState(false)
+  // 'idle' | 'saving' | 'saved' | 'error' | 'offline' — drives the connection
+  // indicator in the UI so a lost connection reads as "offline", not "broken".
+  const [syncStatus, setSyncStatus] = useState('idle')
+  const [isOnline, setIsOnline] = useState(typeof navigator === 'undefined' ? true : navigator.onLine)
+
+  useEffect(() => {
+    function goOnline() {
+      setIsOnline(true)
+      setSyncStatus((s) => (s === 'offline' ? 'idle' : s))
+    }
+    function goOffline() {
+      setIsOnline(false)
+      setSyncStatus('offline')
+    }
+    window.addEventListener('online', goOnline)
+    window.addEventListener('offline', goOffline)
+    return () => {
+      window.removeEventListener('online', goOnline)
+      window.removeEventListener('offline', goOffline)
+    }
+  }, [])
 
   const loadAll = useCallback(async () => {
     const teamCols = isAdmin ? ADMIN_TEAM_COLUMNS : PUBLIC_TEAM_COLUMNS
@@ -96,7 +117,7 @@ export function useTournament(isAdmin) {
     if (matchesRes.error) console.error('Failed to load matches', matchesRes.error)
 
     const membersByTeam = {}
-    if (isAdmin && teamsRes.data && teamsRes.data.length) {
+    if (teamsRes.data && teamsRes.data.length) {
       const ids = teamsRes.data.map((t) => t.id)
       const { data: memberRows, error: memErr } = await supabase.from('team_members').select('*').in('team_id', ids)
       if (memErr) console.error('Failed to load team members', memErr)
@@ -126,6 +147,7 @@ export function useTournament(isAdmin) {
       format: t ? t.format : base.format,
       config: t ? { ...base.config, ...t.config } : base.config,
       bracketMeta: t ? t.bracket_meta : base.bracketMeta,
+      championTeamId: t ? t.champion_team_id : base.championTeamId,
       teams: rowsToTeams(teamsRes.data, membersByTeam),
       matches: rowsToMatches(matchesRes.data),
       suggestions,
@@ -146,6 +168,14 @@ export function useTournament(isAdmin) {
   // subscribing anon to that table risks leaking it over the wire. Instead
   // guests get a full (column-safe) reload on tournaments/matches changes
   // plus a light poll, which covers team renames/adds within ~15s.
+  // "Saved" is a brief confirmation, not a permanent state — fade it back
+  // to idle so the indicator doesn't just sit there forever.
+  useEffect(() => {
+    if (syncStatus !== 'saved') return
+    const t = setTimeout(() => setSyncStatus((s) => (s === 'saved' ? 'idle' : s)), 2000)
+    return () => clearTimeout(t)
+  }, [syncStatus])
+
   useEffect(() => {
     const channel = supabase.channel('tournament_sync_' + (isAdmin ? 'admin' : 'guest'))
     channel.on(
@@ -189,55 +219,181 @@ export function useTournament(isAdmin) {
   // since RLS blocks anon writes to these tables outright.
   const save = useCallback(
     async (prevState, nextState) => {
-      if (!isAdmin) return
-      const { error: tErr } = await supabase.from('tournaments').upsert({
-        id: TOURNAMENT_ID,
-        name: nextState.name,
-        format: nextState.format,
-        config: nextState.config,
-        bracket_meta: nextState.bracketMeta,
-        updated_at: new Date().toISOString(),
-      })
-      if (tErr) console.error('Failed to save tournament', tErr)
+      if (!isAdmin) return { ok: true }
 
-      const prevTeamIds = new Set(prevState.teams.map((t) => t.id))
-      const nextTeamIds = new Set(nextState.teams.map((t) => t.id))
-      const removedTeamIds = [...prevTeamIds].filter((id) => !nextTeamIds.has(id))
-      if (removedTeamIds.length) {
-        const { error } = await supabase.from('teams').delete().in('id', removedTeamIds)
-        if (error) console.error('Failed to delete teams', error)
-      }
-      if (nextState.teams.length) {
-        const { error } = await supabase.from('teams').upsert(nextState.teams.map(teamToRow))
-        if (error) console.error('Failed to save teams', error)
+      // Fail fast and clearly when the browser already knows it's offline —
+      // no point letting fetch time out first.
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        setSyncStatus('offline')
+        return { ok: false, offline: true, error: 'No internet connection.' }
       }
 
-      const prevMatchIds = new Set(prevState.matches.map((m) => m.id))
-      const nextMatchIds = new Set(nextState.matches.map((m) => m.id))
-      const removedMatchIds = [...prevMatchIds].filter((id) => !nextMatchIds.has(id))
-      if (removedMatchIds.length) {
-        const { error } = await supabase.from('matches').delete().in('id', removedMatchIds)
-        if (error) console.error('Failed to delete matches', error)
+      setSyncStatus('saving')
+      const errors = []
+
+      try {
+        // Champion is derived from match results (see getChampion), but we
+        // persist it too so it survives as a durable record on the
+        // tournaments row itself (queryable/history-friendly) rather than
+        // only ever existing as a client-side computation.
+        const champion = getChampion(nextState)
+        const { error: tErr } = await supabase.from('tournaments').upsert({
+          id: TOURNAMENT_ID,
+          name: nextState.name,
+          format: nextState.format,
+          config: nextState.config,
+          bracket_meta: nextState.bracketMeta,
+          champion_team_id: champion ? champion.teamId : null,
+          updated_at: new Date().toISOString(),
+        })
+        if (tErr) errors.push(tErr)
+
+        const prevTeamIds = new Set(prevState.teams.map((t) => t.id))
+        const nextTeamIds = new Set(nextState.teams.map((t) => t.id))
+        const removedTeamIds = [...prevTeamIds].filter((id) => !nextTeamIds.has(id))
+        if (removedTeamIds.length) {
+          const { error } = await supabase.from('teams').delete().in('id', removedTeamIds)
+          if (error) errors.push(error)
+        }
+        if (nextState.teams.length) {
+          const { error } = await supabase.from('teams').upsert(nextState.teams.map(teamToRow))
+          if (error) errors.push(error)
+        }
+
+        const prevMatchIds = new Set(prevState.matches.map((m) => m.id))
+        const nextMatchIds = new Set(nextState.matches.map((m) => m.id))
+        const removedMatchIds = [...prevMatchIds].filter((id) => !nextMatchIds.has(id))
+        if (removedMatchIds.length) {
+          const { error } = await supabase.from('matches').delete().in('id', removedMatchIds)
+          if (error) errors.push(error)
+        }
+        if (nextState.matches.length) {
+          const { error } = await supabase.from('matches').upsert(nextState.matches.map(matchToRow))
+          if (error) errors.push(error)
+        }
+      } catch (err) {
+        // supabase-js can throw (rather than resolve with {error}) when the
+        // network drops mid-request (e.g. TypeError: Failed to fetch) —
+        // this is the case that used to fail totally silently.
+        errors.push(err)
       }
-      if (nextState.matches.length) {
-        const { error } = await supabase.from('matches').upsert(nextState.matches.map(matchToRow))
-        if (error) console.error('Failed to save matches', error)
+
+      if (errors.length) {
+        errors.forEach((e) => console.error('Failed to save tournament data', e))
+        const offline = typeof navigator !== 'undefined' && !navigator.onLine
+        setSyncStatus(offline ? 'offline' : 'error')
+        const first = errors[0]
+        return { ok: false, offline, error: (first && (first.message || String(first))) || 'Save failed.' }
       }
+
+      setSyncStatus('saved')
+      return { ok: true }
     },
     [isAdmin]
   )
 
+  // `prev` must be read from a ref rather than the `state` closure variable:
+  // `update` is memoized once (stable identity) and callers may fire it
+  // multiple times before a re-render happens, so `state` here can be stale.
+  const stateRef = useRef(state)
+  useEffect(() => {
+    stateRef.current = state
+  }, [state])
+
   const update = useCallback(
     (mutator) => {
-      setState((prev) => {
-        const draft = cloneState(prev)
-        mutator(draft)
-        save(prev, draft)
-        return draft
-      })
+      // IMPORTANT: don't put side effects (like `save`, a network write)
+      // inside a setState updater function. Under <StrictMode> in
+      // development, React intentionally invokes updater functions twice to
+      // surface exactly this bug — `mutator` would run twice, generating two
+      // different random-ID match sets (see genId()), and both would get
+      // saved with nothing to reconcile them, silently doubling the bracket.
+      const prev = stateRef.current
+      const draft = cloneState(prev)
+      mutator(draft)
+      stateRef.current = draft
+      setState(draft)
+      // Callers that need to know whether the write actually reached the
+      // server (e.g. to keep a modal open on failure) can `await update(...)`.
+      return save(prev, draft)
     },
     [save]
   )
 
-  return { state, loaded, update }
+  // Archives the current tournament into tournament_archives (permanent
+  // history row), then wipes teams/matches/predictions/suggestions and
+  // starts a fresh tournament under the same TOURNAMENT_ID slot with
+  // `newName`. This is deliberately separate from resetTournament() /
+  // "Reset Tournament", which only clears the bracket and keeps teams —
+  // this is for when the tournament is actually over and you want the
+  // next one to start clean while keeping a record of this one.
+  const startNewTournament = useCallback(
+    async (newName) => {
+      if (!isAdmin) return { ok: false, error: 'Not authorized.' }
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        return { ok: false, offline: true, error: 'No internet connection.' }
+      }
+
+      const current = stateRef.current
+      setSyncStatus('saving')
+
+      try {
+        const snapshot = buildArchiveSnapshot(current)
+        const { error: archiveErr } = await supabase.from('tournament_archives').insert({
+          tournament_id: TOURNAMENT_ID,
+          name: snapshot.name,
+          format: snapshot.format,
+          champion_team_id: snapshot.championTeamId,
+          champion_team_name: snapshot.championTeamName,
+          team_count: snapshot.teamCount,
+        })
+        if (archiveErr) throw archiveErr
+
+        const teamIds = current.teams.map((t) => t.id)
+        if (teamIds.length) {
+          const { error: memErr } = await supabase.from('team_members').delete().in('team_id', teamIds)
+          if (memErr) throw memErr
+          const { error: predErr } = await supabase.from('predictions').delete().in('team_id', teamIds)
+          if (predErr) throw predErr
+          const { error: teamErr } = await supabase.from('teams').delete().in('id', teamIds)
+          if (teamErr) throw teamErr
+        }
+        const { error: matchErr } = await supabase
+          .from('matches')
+          .delete()
+          .eq('tournament_id', TOURNAMENT_ID)
+        if (matchErr) throw matchErr
+        const { error: sugErr } = await supabase
+          .from('suggestions')
+          .delete()
+          .eq('tournament_id', TOURNAMENT_ID)
+        if (sugErr) throw sugErr
+
+        const fresh = defaultState()
+        fresh.name = newName || fresh.name
+        const { error: tErr } = await supabase.from('tournaments').upsert({
+          id: TOURNAMENT_ID,
+          name: fresh.name,
+          format: fresh.format,
+          config: fresh.config,
+          bracket_meta: null,
+          champion_team_id: null,
+          updated_at: new Date().toISOString(),
+        })
+        if (tErr) throw tErr
+      } catch (err) {
+        console.error('Failed to start new tournament', err)
+        const offline = typeof navigator !== 'undefined' && !navigator.onLine
+        setSyncStatus(offline ? 'offline' : 'error')
+        return { ok: false, offline, error: err.message || String(err) }
+      }
+
+      setSyncStatus('saved')
+      await loadAll()
+      return { ok: true }
+    },
+    [isAdmin, loadAll]
+  )
+
+  return { state, loaded, update, syncStatus, isOnline, startNewTournament }
 }

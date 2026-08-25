@@ -3,6 +3,8 @@ const BASE_TABS = [
   { id: 'teams', label: 'Teams' },
   { id: 'bracket', label: 'Bracket' },
   { id: 'schedule', label: 'Schedule' },
+  { id: 'predict', label: 'Predict' },
+  { id: 'history', label: 'History' },
 ]
 
 export function tabsForRole(isAdmin) {

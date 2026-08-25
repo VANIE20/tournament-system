@@ -78,9 +78,9 @@ export default function TeamsTab({ state, isAdmin, onAddTeam, onRemoveTeam, onRe
                     alignItems: 'center',
                     gap: 10,
                     flexWrap: 'wrap',
-                    cursor: isAdmin ? 'pointer' : 'default',
+                    cursor: 'pointer',
                   }}
-                  onClick={isAdmin ? () => setExpandedId(expanded ? null : t.id) : undefined}
+                  onClick={() => setExpandedId(expanded ? null : t.id)}
                 >
                   <TeamAvatar team={t} />
                   {t.name}
@@ -102,11 +102,9 @@ export default function TeamsTab({ state, isAdmin, onAddTeam, onRemoveTeam, onRe
                   )}
                 </span>
                 <span style={{ display: 'flex', gap: 6, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                  {isAdmin && (
-                    <button className="btn btn-ghost btn-small" onClick={() => setExpandedId(expanded ? null : t.id)}>
-                      {expanded ? 'Hide' : 'Members'}
-                    </button>
-                  )}
+                  <button className="btn btn-ghost btn-small" onClick={() => setExpandedId(expanded ? null : t.id)}>
+                    {expanded ? 'Hide' : 'Members'}
+                  </button>
                   {isAdmin && t.leaderToken && <LeaderLink token={t.leaderToken} />}
                   {isAdmin && (
                     <button className="btn btn-ghost btn-small" onClick={() => onRegenerateLeaderToken(t.id)}>
@@ -125,7 +123,7 @@ export default function TeamsTab({ state, isAdmin, onAddTeam, onRemoveTeam, onRe
                   )}
                 </span>
               </div>
-              {isAdmin && expanded && (
+              {expanded && (
                 <div className="panel" style={{ background: 'var(--panel-alt)', padding: 12, marginBottom: 8 }}>
                   {members.length === 0 ? (
                     <div className="empty">No members added by the team leader yet.</div>

@@ -50,6 +50,7 @@ export function defaultState() {
     },
     matches: [],
     bracketMeta: null, // {wbRounds, lbRounds, gfId} for double elim rendering
+    championTeamId: null, // persisted snapshot of getChampion(state)?.teamId once decided
     suggestions: [],
   }
 }
@@ -497,6 +498,22 @@ export function resetTournament(draft) {
   draft.bracketMeta = null
 }
 
+// Snapshot used when archiving a finished tournament into
+// tournament_archives, right before wiping state for a new one. Champion
+// fields are null when called on an undecided tournament — callers should
+// generally only archive once getChampion(state) is non-null, but this
+// stays safe either way rather than throwing.
+export function buildArchiveSnapshot(state) {
+  const champion = getChampion(state)
+  return {
+    name: state.name,
+    format: state.format,
+    championTeamId: champion ? champion.teamId : null,
+    championTeamName: champion ? champion.team.name : null,
+    teamCount: state.teams.length,
+  }
+}
+
 /* ---------------- STANDINGS (round robin) ---------------- */
 export function standings(state) {
   const rows = state.teams.map((t) => ({ id: t.id, name: t.name, w: 0, l: 0, played: 0 }))
@@ -561,6 +578,34 @@ export function upNextMatches(state, n) {
   })
   return list.slice(0, n)
 }
+/* ---------------- CHAMPION ---------------- */
+// Returns { teamId, team } once the tournament has a decided winner, or null
+// if it hasn't finished yet (or has no matches at all).
+export function getChampion(state) {
+  if (!state.matches.length) return null
+  let teamId = null
+  if (state.format === 'roundrobin') {
+    if (!state.matches.every((m) => m.winner)) return null
+    const rows = standings(state)
+    if (!rows.length) return null
+    // Only declare a champion when the top spot isn't tied on wins — a tie
+    // means the bracket alone can't say who won.
+    if (rows.length > 1 && rows[0].w === rows[1].w) return null
+    teamId = rows[0].id
+  } else if (state.format === 'single') {
+    const final = state.matches.find((m) => m.bracket === 'W' && m.roundLabel === 'Final')
+    if (!final || !final.winner) return null
+    teamId = final.winner
+  } else {
+    const gf = state.bracketMeta && state.bracketMeta.gfId ? findMatch(state.matches, state.bracketMeta.gfId) : null
+    if (!gf || !gf.winner) return null
+    teamId = gf.winner
+  }
+  const team = state.teams.find((t) => t.id === teamId) || null
+  if (!team) return null
+  return { teamId, team }
+}
+
 export function groupByRound(matches) {
   const map = {}
   matches.forEach((m) => {

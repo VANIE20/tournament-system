@@ -9,6 +9,8 @@ import DashboardTab from './components/DashboardTab'
 import TeamsTab from './components/TeamsTab'
 import BracketTab from './components/BracketTab'
 import ScheduleTab from './components/ScheduleTab'
+import PredictTab from './components/PredictTab'
+import HistoryTab from './components/HistoryTab'
 import ScoreModal from './components/ScoreModal'
 import FooterNote from './components/FooterNote'
 import {
@@ -30,7 +32,7 @@ import {
 
 export default function App() {
   const { isAdmin, loading: authLoading, signOut } = useAuth()
-  const { state, loaded, update } = useTournament(isAdmin)
+  const { state, loaded, update, syncStatus, startNewTournament } = useTournament(isAdmin)
   const [activeTab, setActiveTab] = useState('live')
   const [scoreModalMatchId, setScoreModalMatchId] = useState(null)
 
@@ -112,15 +114,34 @@ export default function App() {
     if (!confirm('Reset the entire tournament? This clears the bracket, schedule, and all results. Teams and setup stay.')) return
     update((draft) => resetTournamentLogic(draft))
   }
+  async function handleStartNewTournament() {
+    if (
+      !confirm(
+        `Archive "${state.name}" and start a new tournament? This permanently records the current champion and removes all current teams, matches, and predictions. This can't be undone.`
+      )
+    )
+      return
+    const name = window.prompt('Name for the new tournament:', 'New Tournament')
+    if (name === null) return
+    const trimmed = name.trim()
+    const result = await startNewTournament(trimmed || undefined)
+    if (!result.ok) {
+      alert(result.error || 'Failed to start new tournament.')
+    }
+  }
   function handleOpenScore(matchId) {
     setScoreModalMatchId(matchId)
   }
   function handleCloseModal() {
     setScoreModalMatchId(null)
   }
-  function handleSubmitScore(matchId, a, b) {
-    update((draft) => recordScoreLogic(draft, matchId, a, b))
-    setScoreModalMatchId(null)
+  async function handleSubmitScore(matchId, a, b) {
+    // Wait for the write to actually land before closing the modal — a
+    // dropped connection returns { ok: false } instead of silently losing
+    // the score, and ScoreModal keeps itself open to show that.
+    const result = await update((draft) => recordScoreLogic(draft, matchId, a, b))
+    if (result.ok) setScoreModalMatchId(null)
+    return result
   }
   function handleForfeit(match, slot) {
     const name = teamName(state, slot === 'A' ? match.teamA : match.teamB)
@@ -145,17 +166,26 @@ export default function App() {
       if (m) m.streamUrl = url
     })
   }
-  function handleAddSuggestion(text) {
+  async function handleAddSuggestion(text) {
     // Direct insert, not routed through update(): a guest submitting this
     // isn't authenticated, and RLS on tournaments/teams/matches blocks
     // anon writes there entirely. `suggestions` has its own anon-insert-only
     // policy — anyone can add one, only the admin can read them back.
-    supabase
-      .from('suggestions')
-      .insert({ id: genId(), tournament_id: TOURNAMENT_ID, text })
-      .then(({ error }) => {
-        if (error) console.error('Failed to submit suggestion', error)
-      })
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return { ok: false, offline: true }
+    }
+    try {
+      const { error } = await supabase.from('suggestions').insert({ id: genId(), tournament_id: TOURNAMENT_ID, text })
+      if (error) {
+        console.error('Failed to submit suggestion', error)
+        return { ok: false }
+      }
+      return { ok: true }
+    } catch (err) {
+      console.error('Failed to submit suggestion', err)
+      const offline = typeof navigator !== 'undefined' && !navigator.onLine
+      return { ok: false, offline }
+    }
   }
 
   const tabs = tabsForRole(isAdmin)
@@ -178,6 +208,7 @@ export default function App() {
         onSignOut={signOut}
         suggestions={state.suggestions}
         onAddSuggestion={handleAddSuggestion}
+        syncStatus={syncStatus}
       />
       <Tabs isAdmin={isAdmin} activeTab={effectiveTab} onSetTab={setActiveTab} />
       <div id="tabContent">
@@ -206,6 +237,10 @@ export default function App() {
           />
         )}
         {effectiveTab === 'schedule' && <ScheduleTab state={state} />}
+        {effectiveTab === 'predict' && <PredictTab state={state} />}
+        {effectiveTab === 'history' && (
+          <HistoryTab state={state} isAdmin={isAdmin} onStartNewTournament={handleStartNewTournament} />
+        )}
       </div>
       <FooterNote />
       {scoreModalMatch && (

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { supabase, TOURNAMENT_ID } from '../lib/supabaseClient'
 import TeamAvatar from '../components/TeamAvatar'
+import SyncStatus from '../components/SyncStatus'
 
 const TOURNAMENT_RULES = [
   'Barangay Manga Residents Only — The tournament is exclusively open to players who live in Barangay Manga.',
@@ -34,20 +35,100 @@ export default function LeaderView() {
   const [done, setDone] = useState(false)
   const [rulesAgreed, setRulesAgreed] = useState(false)
   const [uploadingLogo, setUploadingLogo] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  // 'idle' | 'saving' | 'saved' | 'error' | 'offline' — same shape as the
+  // admin console's syncStatus (see useTournament.js) so a lost connection
+  // here reads as "you're offline", not "the button is broken". This page
+  // never signs in, but it still writes (rpc calls below), so it needs the
+  // same indicator the admin console has — see SyncStatus.jsx.
+  const [syncStatus, setSyncStatus] = useState('idle')
+
+  useEffect(() => {
+    function goOnline() {
+      setSyncStatus((s) => (s === 'offline' ? 'idle' : s))
+    }
+    function goOffline() {
+      setSyncStatus('offline')
+    }
+    window.addEventListener('online', goOnline)
+    window.addEventListener('offline', goOffline)
+    return () => {
+      window.removeEventListener('online', goOnline)
+      window.removeEventListener('offline', goOffline)
+    }
+  }, [])
+
+  // "Saved" is a brief confirmation, not a permanent state.
+  useEffect(() => {
+    if (syncStatus !== 'saved') return
+    const t = setTimeout(() => setSyncStatus((s) => (s === 'saved' ? 'idle' : s)), 2000)
+    return () => clearTimeout(t)
+  }, [syncStatus])
+
+  // Wraps every network call on this page (rpc + storage upload) so a lost
+  // connection shows up as an "offline" message instead of the button just
+  // sitting there — supabase-js can throw (rather than resolve with
+  // {error}) when the connection drops mid-request, which used to leave
+  // the submit stuck with no feedback at all. Fails fast when the browser
+  // already knows it's offline, same as useTournament's save().
+  // `read: true` is for background fetches (loading the team, refetching
+  // after a write) — offline/error still surface, but a successful read
+  // doesn't flash "Saved" since nothing was actually saved.
+  const syncCall = useCallback(async (fn, { read } = {}) => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setSyncStatus('offline')
+      return {
+        data: null,
+        error: { message: read ? "You're offline. Reconnect and try again." : "You're offline — nothing was saved. Reconnect and try again." },
+      }
+    }
+    if (!read) setSyncStatus('saving')
+    try {
+      const result = await fn()
+      if (result && result.error) {
+        setSyncStatus('error')
+      } else if (!read) {
+        setSyncStatus('saved')
+      } else {
+        setSyncStatus((s) => (s === 'offline' || s === 'error' ? 'idle' : s))
+      }
+      return result
+    } catch (err) {
+      const offline = typeof navigator !== 'undefined' && !navigator.onLine
+      setSyncStatus(offline ? 'offline' : 'error')
+      return {
+        data: null,
+        error: {
+          message: offline
+            ? "You're offline. Reconnect and try again."
+            : (err && err.message) || "Couldn't connect — check your connection and try again.",
+        },
+      }
+    }
+  }, [])
+
+  // Failing to load is not necessarily "this link doesn't exist" — it might
+  // just be a dropped connection, so keep those two cases visually distinct
+  // (see the !team screen below) instead of always saying "Link not found".
+  const [loadError, setLoadError] = useState('')
 
   const refetchTeam = useCallback(async () => {
-    const { data, error } = await supabase.rpc('leader_get_team', { p_token: token })
+    const { data, error } = await syncCall(() => supabase.rpc('leader_get_team', { p_token: token }), { read: true })
     if (error) {
-      setError(error.message)
+      setLoadError(error.message)
     } else {
+      setLoadError('')
       setTeam(data)
     }
     setTeamLoading(false)
-  }, [token])
+  }, [token, syncCall])
 
   useEffect(() => {
     refetchTeam()
-    // Matches are public-readable, so this is a plain table read, not an RPC.
+    // Matches are public-readable, so this is a plain table read, not an
+    // RPC. Best-effort only (just gates whether the roster looks locked) —
+    // catch so a dropped connection here doesn't surface as an unhandled
+    // rejection; refetchTeam above already covers the "am I online" signal.
     supabase
       .from('matches')
       .select('id')
@@ -55,6 +136,7 @@ export default function LeaderView() {
       .eq('started', true)
       .limit(1)
       .then(({ data }) => setGamesStarted(!!(data && data.length)))
+      .catch(() => {})
   }, [refetchTeam])
 
   if (teamLoading) {
@@ -65,11 +147,23 @@ export default function LeaderView() {
     return (
       <div id="app" style={{ maxWidth: 420, paddingTop: 60 }}>
         <div className="panel">
-          <h2>Link not found</h2>
-          <p className="sub">
-            This leader link doesn't match any team. Double-check the link your tournament admin sent you, or ask
-            them to resend it.
-          </p>
+          {loadError ? (
+            <>
+              <h2>Couldn't load your team</h2>
+              <p className="sub">{loadError}</p>
+              <button className="btn btn-primary" onClick={refetchTeam} style={{ marginTop: 12 }}>
+                Retry
+              </button>
+            </>
+          ) : (
+            <>
+              <h2>Link not found</h2>
+              <p className="sub">
+                This leader link doesn't match any team. Double-check the link your tournament admin sent you, or
+                ask them to resend it.
+              </p>
+            </>
+          )}
         </div>
       </div>
     )
@@ -82,11 +176,13 @@ export default function LeaderView() {
   const atCap = cap ? members.length >= cap : false
 
   async function saveInfo(nextName, nextLogo) {
-    const { error } = await supabase.rpc('leader_update_team_info', {
-      p_token: token,
-      p_name: nextName,
-      p_logo_url: nextLogo,
-    })
+    const { error } = await syncCall(() =>
+      supabase.rpc('leader_update_team_info', {
+        p_token: token,
+        p_name: nextName,
+        p_logo_url: nextLogo,
+      })
+    )
     if (error) {
       setError(error.message)
       return false
@@ -106,7 +202,11 @@ export default function LeaderView() {
       return
     }
     setError('')
-    const { error } = await supabase.rpc('leader_add_member', { p_token: token, p_real_name: rn, p_username: un })
+    setSubmitting(true)
+    const { error } = await syncCall(() =>
+      supabase.rpc('leader_add_member', { p_token: token, p_real_name: rn, p_username: un })
+    )
+    setSubmitting(false)
     if (error) {
       setError(error.message)
       return
@@ -116,7 +216,10 @@ export default function LeaderView() {
     refetchTeam()
   }
   async function handleRemoveMember(memberId) {
-    const { error } = await supabase.rpc('leader_remove_member', { p_token: token, p_member_id: memberId })
+    setError('')
+    setSubmitting(true)
+    const { error } = await syncCall(() => supabase.rpc('leader_remove_member', { p_token: token, p_member_id: memberId }))
+    setSubmitting(false)
     if (error) {
       setError(error.message)
       return
@@ -152,10 +255,11 @@ export default function LeaderView() {
     setError('')
     setUploadingLogo(true)
     const ext = (file.name.split('.').pop() || 'png').toLowerCase()
-    const path = `${token}/${Date.now()}.${ext}`
-    const { error: uploadError } = await supabase.storage
-      .from('team-logos')
-      .upload(path, file, { upsert: true, cacheControl: '3600' })
+    const unique = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const path = `${token}/${unique}.${ext}`
+    const { error: uploadError } = await syncCall(() =>
+      supabase.storage.from('team-logos').upload(path, file, { cacheControl: '3600' })
+    )
     if (uploadError) {
       setError(uploadError.message)
       setUploadingLogo(false)
@@ -189,9 +293,14 @@ export default function LeaderView() {
       return
     }
     const logo = logoUrlDraft === null ? team.logoUrl || '' : logoUrlDraft.trim()
+    setSubmitting(true)
     const ok = await saveInfo(currentName, logo)
-    if (!ok) return
-    const { error } = await supabase.rpc('leader_finish_setup', { p_token: token })
+    if (!ok) {
+      setSubmitting(false)
+      return
+    }
+    const { error } = await syncCall(() => supabase.rpc('leader_finish_setup', { p_token: token }))
+    setSubmitting(false)
     if (error) {
       setError(error.message)
       return
@@ -236,10 +345,13 @@ export default function LeaderView() {
   return (
     <div id="app" style={{ maxWidth: 520, paddingTop: 60 }}>
       <div className="panel">
-        <h2 style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <TeamAvatar team={team} />
-          {teamNameDraft === null ? team.name : teamNameDraft || team.name}
-        </h2>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+          <h2 style={{ display: 'flex', alignItems: 'center', gap: 10, margin: 0 }}>
+            <TeamAvatar team={team} />
+            {teamNameDraft === null ? team.name : teamNameDraft || team.name}
+          </h2>
+          <SyncStatus syncStatus={syncStatus} />
+        </div>
         <p className="sub">
           You're setting up the roster for <strong>{team.name}</strong>. Add each member's real name and username
           below.{cap ? ` Max ${cap} members.` : ''} This link works once — when you're done, hit "Finish Setup"
@@ -321,7 +433,7 @@ export default function LeaderView() {
               />
             </div>
             <div className="fieldwrap">
-              <label className="field">Team logo • OPTIONAL</label>
+              <label className="field">Team logo</label>
               <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
                 <TeamAvatar
                   team={{ name: team.name, logoUrl: logoUrlDraft === null ? team.logoUrl : logoUrlDraft }}
@@ -371,7 +483,7 @@ export default function LeaderView() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') handleAddMember()
                 }}
-                disabled={atCap}
+                disabled={atCap || submitting}
               />
               <input
                 type="text"
@@ -382,10 +494,10 @@ export default function LeaderView() {
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') handleAddMember()
                 }}
-                disabled={atCap}
+                disabled={atCap || submitting}
               />
-              <button className="btn btn-primary" onClick={handleAddMember} disabled={atCap || !rulesAgreed}>
-                Add Member
+              <button className="btn btn-primary" onClick={handleAddMember} disabled={atCap || !rulesAgreed || submitting}>
+                {submitting ? 'Saving…' : 'Add Member'}
               </button>
             </div>
             {!rulesAgreed && (
@@ -419,7 +531,11 @@ export default function LeaderView() {
                 {m.realName} <span className="sub" style={{ display: 'inline' }}>@{m.username}</span>
               </span>
               {!locked && (
-                <button className="btn btn-danger btn-small" onClick={() => handleRemoveMember(m.id)}>
+                <button
+                  className="btn btn-danger btn-small"
+                  onClick={() => handleRemoveMember(m.id)}
+                  disabled={submitting}
+                >
                   Remove
                 </button>
               )}
@@ -431,10 +547,10 @@ export default function LeaderView() {
           <button
             className="btn btn-primary"
             onClick={handleFinish}
-            disabled={!rulesAgreed}
+            disabled={!rulesAgreed || submitting}
             style={{ width: '100%', marginTop: 20 }}
           >
-            Finish Setup
+            {submitting ? 'Saving…' : 'Finish Setup'}
           </button>
         )}
       </div>
