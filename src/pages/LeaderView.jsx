@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { useParams } from 'react-router-dom'
+import { useParams, Link } from 'react-router-dom'
 import { supabase, TOURNAMENT_ID } from '../lib/supabaseClient'
 import TeamAvatar from '../components/TeamAvatar'
 import SyncStatus from '../components/SyncStatus'
@@ -146,6 +146,9 @@ export default function LeaderView() {
   if (!team) {
     return (
       <div id="app" style={{ maxWidth: 420, paddingTop: 60 }}>
+        <Link to="/" className="btn btn-ghost btn-small" style={{ marginBottom: 12, display: 'inline-flex' }}>
+          ← Back to Dashboard
+        </Link>
         <div className="panel">
           {loadError ? (
             <>
@@ -225,12 +228,6 @@ export default function LeaderView() {
       return
     }
     refetchTeam()
-  }
-  async function handleLogoSave() {
-    if (logoUrlDraft === null) return
-    const name = teamNameDraft === null ? team.name : teamNameDraft.trim() || team.name
-    const ok = await saveInfo(name, logoUrlDraft.trim())
-    if (ok) refetchTeam()
   }
   async function handleNameSave() {
     if (teamNameDraft === null) return
@@ -312,6 +309,9 @@ export default function LeaderView() {
   if (alreadyUsed || done) {
     return (
       <div id="app" style={{ maxWidth: 460, paddingTop: 60 }}>
+        <Link to="/" className="btn btn-ghost btn-small" style={{ marginBottom: 12, display: 'inline-flex' }}>
+          ← Back to Dashboard
+        </Link>
         <div className="panel">
           <h2 style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <TeamAvatar team={team} />
@@ -344,6 +344,9 @@ export default function LeaderView() {
 
   return (
     <div id="app" style={{ maxWidth: 520, paddingTop: 60 }}>
+      <Link to="/" className="btn btn-ghost btn-small" style={{ marginBottom: 12, display: 'inline-flex' }}>
+        ← Back to Dashboard
+      </Link>
       <div className="panel">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
           <h2 style={{ display: 'flex', alignItems: 'center', gap: 10, margin: 0 }}>
@@ -459,18 +462,6 @@ export default function LeaderView() {
                   />
                 </label>
               </div>
-              <p className="sub" style={{ margin: '8px 0 0' }}>
-                Or paste an image URL instead:
-              </p>
-              <input
-                type="text"
-                placeholder="https://..."
-                maxLength={300}
-                value={logoUrlDraft === null ? team.logoUrl || '' : logoUrlDraft}
-                onChange={(e) => setLogoUrlDraft(e.target.value)}
-                onBlur={handleLogoSave}
-                style={{ marginTop: 6 }}
-              />
             </div>
 
             <div className="add-row" style={{ marginTop: 14 }}>
