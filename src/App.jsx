@@ -27,6 +27,8 @@ import {
   toggleLive as toggleLiveLogic,
   clearScore as clearScoreLogic,
   assignSchedule,
+  assignScheduleByPlan,
+  setMatchSlot as setMatchSlotLogic,
   regenerateLeaderToken as regenerateLeaderTokenLogic,
 } from './lib/tournamentLogic'
 
@@ -99,8 +101,29 @@ export default function App() {
       if (set.has(day)) set.delete(day)
       else set.add(day)
       draft.config.playDays = Array.from(set).sort()
-      assignSchedule(draft)
+      // Only re-run the even auto-fill here — a saved weekly plan is
+      // untouched by play-day toggles and stays in control of the
+      // schedule until the admin explicitly regenerates or clears it.
+      if (!(draft.config.weeklyPlan && draft.config.weeklyPlan.length)) assignSchedule(draft)
     })
+  }
+  // Regenerates using the even auto-fill, ignoring any saved weekly plan —
+  // the "go back to automatic" escape hatch.
+  function handleAutoFillSchedule() {
+    update((draft) => assignSchedule(draft))
+  }
+  // Saves the weekly plan (list of { date, count }) onto config and, if
+  // matches already exist, immediately re-lays them out onto it.
+  function handleSaveWeeklyPlan(plan) {
+    update((draft) => {
+      draft.config.weeklyPlan = plan
+      if (draft.matches.length > 0) assignScheduleByPlan(draft, plan)
+    })
+  }
+  // Per-match manual override — moves just this one match, leaving
+  // everything else (and the saved plan) untouched.
+  function handleEditMatchSlot(matchId, date, time) {
+    update((draft) => setMatchSlotLogic(draft, matchId, date, time))
   }
   function handleGenerateBracket(seedOrder) {
     if (tournamentStarted(state)) {
@@ -236,7 +259,15 @@ export default function App() {
             {...matchActions}
           />
         )}
-        {effectiveTab === 'schedule' && <ScheduleTab state={state} />}
+        {effectiveTab === 'schedule' && (
+          <ScheduleTab
+            state={state}
+            isAdmin={isAdmin}
+            onAutoFillSchedule={handleAutoFillSchedule}
+            onSaveWeeklyPlan={handleSaveWeeklyPlan}
+            onEditMatchSlot={handleEditMatchSlot}
+          />
+        )}
         {effectiveTab === 'predict' && <PredictTab state={state} />}
         {effectiveTab === 'history' && (
           <HistoryTab state={state} isAdmin={isAdmin} onStartNewTournament={handleStartNewTournament} />

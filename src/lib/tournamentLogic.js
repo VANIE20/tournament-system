@@ -47,6 +47,11 @@ export function defaultState() {
       gameMins: 40,
       restMins: 10,
       bestOf: 3,
+      // Optional manual schedule plan: an ordered list of
+      // { date: 'YYYY-MM-DD', count: number }. When present (non-empty),
+      // generateBracket/regeneration uses assignScheduleByPlan instead of
+      // the even auto-fill in assignSchedule. See assignScheduleByPlan.
+      weeklyPlan: [],
     },
     matches: [],
     bracketMeta: null, // {wbRounds, lbRounds, gfId} for double elim rendering
@@ -350,7 +355,11 @@ export function generateBracket(draft, seedOrder) {
   else result = genDoubleElim(teams)
   draft.matches = result.matches
   draft.bracketMeta = result.meta
-  assignSchedule(draft)
+  if (draft.config.weeklyPlan && draft.config.weeklyPlan.length) {
+    assignScheduleByPlan(draft, draft.config.weeklyPlan)
+  } else {
+    assignSchedule(draft)
+  }
 }
 
 /* ---------------- SCHEDULING ---------------- */
@@ -393,6 +402,49 @@ export function assignSchedule(draft) {
       di++
     }
   }
+}
+
+// Manual/custom scheduling: `plan` is an ordered list of
+// { date: 'YYYY-MM-DD', count: number }, e.g. what an admin types in as
+// "Aug 30 - 2 matches, Sep 6 - 3 matches, ...". Matches are placed onto
+// those dates in the same order assignSchedule uses (round order for round
+// robin), `count` per date, time-of-day spaced using the existing
+// game/rest-length math. Any matches beyond the plan's total capacity are
+// left unscheduled (slotDate/slotTime = null) rather than silently dropped,
+// same as assignSchedule's past-deadline overflow — the admin can extend
+// the plan or add more rows and regenerate.
+export function assignScheduleByPlan(draft, plan) {
+  const cfg = draft.config
+  const ordered = orderedMatchesForSchedule(draft)
+  const step = slotDurationMins(cfg)
+  const startMins = timeToMins(cfg.startTime)
+  let mi = 0
+  for (const entry of plan || []) {
+    if (!entry || !entry.date) continue
+    const count = Math.max(0, parseInt(entry.count, 10) || 0)
+    for (let i = 0; i < count && mi < ordered.length; i++, mi++) {
+      ordered[mi].slotDate = entry.date
+      ordered[mi].slotTime = minsToTime(startMins + i * step)
+    }
+  }
+  for (; mi < ordered.length; mi++) {
+    ordered[mi].slotDate = null
+    ordered[mi].slotTime = null
+  }
+}
+// Total matches a plan places (sum of each row's count) — used for readouts
+// like "10 of 21 matches placed" while an admin is building the plan out.
+export function planCapacity(plan) {
+  return (plan || []).reduce((sum, e) => sum + Math.max(0, parseInt(e && e.count, 10) || 0), 0)
+}
+// Moves exactly one match to a given date/time (or clears it, if date is
+// falsy) without touching any other match's slot — the "override this one
+// match by hand" escape hatch on top of either auto-fill or a plan.
+export function setMatchSlot(draft, matchId, date, time) {
+  const m = findMatch(draft.matches, matchId)
+  if (!m) return
+  m.slotDate = date || null
+  m.slotTime = date ? time || '00:00' : null
 }
 
 /* ---------------- SCORING ---------------- */
