@@ -10,25 +10,30 @@ function LiveCard({ state, match, isAdmin, ...adminHandlers }) {
   return (
     <>
       <div className="now-next-card">
-        <TeamAvatar team={teamById(state, match.teamA)} />
-        <span className="name">{teamName(state, match.teamA)}</span>
-        <span className="vs">vs</span>
-        <TeamAvatar team={teamById(state, match.teamB)} />
-        <span className="name">{teamName(state, match.teamB)}</span>
-        <div className="now-next-meta">
-          <div>
-            {match.roundLabel}
-            {match.live ? (
-              <>
-                {' '}
-                · <span style={{ color: 'var(--green)' }}>LIVE</span>
-              </>
-            ) : null}
+        <div className="now-next-teams">
+          <div className="now-next-team">
+            <TeamAvatar team={teamById(state, match.teamA)} size={28} />
+            <span className="name">{teamName(state, match.teamA)}</span>
           </div>
+          <div className="now-next-divider">
+            <span>vs</span>
+          </div>
+          <div className="now-next-team">
+            <TeamAvatar team={teamById(state, match.teamB)} size={28} />
+            <span className="name">{teamName(state, match.teamB)}</span>
+          </div>
+        </div>
+        <div className="now-next-meta">
+          <span className="slot-tag">{match.roundLabel}</span>
+          {match.live && (
+            <span className="slot-tag" style={{ color: 'var(--green)', borderColor: 'var(--green)' }}>
+              LIVE
+            </span>
+          )}
           {match.slotDate && (
-            <div>
+            <span className="now-next-datetime">
               {fmtDateLong(match.slotDate)} · {fmtTime12(match.slotTime)}
-            </div>
+            </span>
           )}
         </div>
       </div>
