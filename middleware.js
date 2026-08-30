@@ -13,8 +13,14 @@ export const config = {
 const LEADER_TITLE = 'Submission - Kilong Youth Tournament';
 
 export default async function middleware(request) {
-  // Fetch the normal index.html your app would have served for this route.
-  const response = await fetch(request);
+  // IMPORTANT: do NOT do `fetch(request)` here. This route is exactly what
+  // the matcher above intercepts, so re-fetching it would invoke this same
+  // middleware again -> infinite recursion -> MIDDLEWARE_INVOCATION_FAILED.
+  //
+  // Instead, fetch the built index.html directly by its own static path,
+  // which does not match the /leader/:token* matcher.
+  const origin = new URL(request.url).origin;
+  const response = await fetch(new URL('/index.html', origin));
   const html = await response.text();
 
   const modified = html
